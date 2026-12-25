@@ -4,6 +4,8 @@
 
 **From a human hand–object demonstration to a dexterous robot controller.**
 
+[![Project Page](https://img.shields.io/badge/project-page-285780)](https://lean-retarget.github.io/)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.40583-b31b1b)](https://arxiv.org/abs/2612.40583)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![DexRetargetBench](https://img.shields.io/badge/benchmark-DexRetargetBench-2EA44F)](https://dexretargetbench.github.io/)
 
