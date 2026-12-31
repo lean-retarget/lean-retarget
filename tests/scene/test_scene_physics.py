@@ -2,12 +2,14 @@
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import trimesh
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
+from tests.fixtures.h2r import suite_task
 from tests.reference.nominal_setup import validate_nominal_setup
 
 from leanretarget.scene.mujoco_scene import (
@@ -15,6 +17,7 @@ from leanretarget.scene.mujoco_scene import (
     _apply_hand_collision_mesh_limits,
     _apply_hand_joint_overrides,
     _apply_position_actuator_overrides,
+    _collision_bits,
     _copy_robot_file_closure,
     validate_scene_physics,
     write_scene_xml,
@@ -305,3 +308,60 @@ def test_mesh_copy_rejects_dependencies_outside_robot_asset(tmp_path):
             root, asset / "robot.xml", "", tmp_path / "scene", asset_root=asset,
         )
     assert not (tmp_path / "scene").exists()
+
+
+def _touch(first, second):
+    return bool(first[0] & second[1] or second[0] & first[1])
+
+
+@pytest.mark.parametrize("masks", [
+    {"palm": (1, 1), "finger": (1, 1)},
+    # Self-collision filters on the bits after 1 and 2, as on the Wuji hand.
+    {"finger": (2, 0x7FFFFFFB), "left_palm": (4, 0x7FFFFFF9), "right_palm": (8, 0x7FFFFFF5)},
+])
+def test_robot_geoms_touch_table_and_object_whatever_bits_they_use(masks):
+    import mujoco
+
+    geoms = "".join(
+        f'<geom name="{name}" size=".1" contype="{contype}" conaffinity="{affinity}"/>'
+        for name, (contype, affinity) in masks.items()
+    )
+    spec = mujoco.MjSpec.from_string(f"<mujoco><worldbody>{geoms}</worldbody></mujoco>")
+    robot, table, thing = _collision_bits(spec.geoms)
+    assert len({table, thing}) == 2 and not robot & (table | thing)
+    for mask in masks.values():
+        assert _touch(mask, (thing, robot))
+        assert _touch(mask, (table, robot | thing))
+    assert _touch((table, robot | thing), (thing, robot))
+    assert not _touch((thing, robot), (thing, robot))  # A single object ignores its own parts.
+
+
+def test_a_robot_that_uses_all_collision_bits_is_rejected():
+    import mujoco
+
+    spec = mujoco.MjSpec.from_string(
+        '<mujoco><worldbody><geom size=".1" contype="2147483647"/></worldbody></mujoco>'
+    )
+    with pytest.raises(ValueError, match="no collision bits"):
+        _collision_bits(spec.geoms)
+
+
+@pytest.mark.parametrize("robot", ["vw_free_sharpa_wave", "vw_free_wuji_hand2_2"])
+def test_real_robot_geoms_touch_what_they_touch_in_h2r(robot):
+    import h2r_io
+    import mujoco
+
+    task = h2r_io.load_task(suite_task(robot))
+    model = mujoco.MjModel.from_xml_path(str(task.scene_xml))
+    robot_bodies = {model.body(name).id for name in task.robot.semantics["body_names"]}
+    used = np.flatnonzero(model.geom_contype | model.geom_conaffinity)
+    mask = {g: (int(model.geom_contype[g]), int(model.geom_conaffinity[g])) for g in used}
+    hand = [g for g in used if model.geom_bodyid[g] in robot_bodies]
+    others = [g for g in used if model.geom_bodyid[g] not in robot_bodies]
+    static = {g for g in others if model.body_weldid[model.geom_bodyid[g]] == 0}
+    assert hand and static and static != set(others)
+    bits, table, thing = _collision_bits(SimpleNamespace(contype=mask[g][0]) for g in hand)
+    for g in hand:
+        for other in others:
+            ours = (table, bits | thing) if other in static else (thing, bits)
+            assert _touch(mask[g], ours) == _touch(mask[g], mask[other])

@@ -50,9 +50,6 @@ from leanretarget.scene.mujoco_scene import (
 from leanretarget.tabletop import resolve_table, table_from_mapping, table_height
 
 INITIAL_KEYFRAME_NAME = "reference_initial"
-HAND_COLLISION_BITS = 1 | 2
-TABLE_COLLISION_BIT = 4
-OBJECT_COLLISION_BIT = 8
 
 
 @dataclass(frozen=True, slots=True)

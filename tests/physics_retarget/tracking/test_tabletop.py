@@ -52,7 +52,7 @@ def test_mujoco_scene_uses_the_task_table_box(tmp_path):
     _add_table_geometry(
         world,
         table,
-        8,
+        {"contype": 4, "conaffinity": 8},
         {
             "friction": [0.8, 0.01, 0.001],
             "contact_solref": [0.02, 1],

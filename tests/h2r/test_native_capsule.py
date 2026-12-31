@@ -72,7 +72,7 @@ def test_capsule_round_trip_mujoco_support_and_viewer(capsule_input, tmp_path):
     record = _add_scene_object(
         root, ET.SubElement(root, "asset"), ET.SubElement(root, "worldbody"),
         scene_xml, "box", assets["box"], resource, track.root_pose[0], track.q[0], params,
-        object_collisions=True,
+        {"contype": 8, "conaffinity": 11},
     )
     ET.ElementTree(root).write(scene_xml)
     model = mujoco.MjModel.from_xml_path(str(scene_xml))

@@ -1,6 +1,6 @@
 [project]
 name = "leanretarget"
-version = "1.1.0"
+version = "1.1.1"
 description = "LeanRetarget: human-to-robot motion retargeting and controller training"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.0"

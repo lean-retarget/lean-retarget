@@ -18,9 +18,6 @@ from leanretarget.scene.mujoco_xml import restore_mesh_hull_limits
 from leanretarget.tabletop import validate_table_height
 
 INITIAL_KEYFRAME_NAME = "reference_initial"
-HAND_COLLISION_BITS = 1 | 2
-TABLE_COLLISION_BIT = 4
-OBJECT_COLLISION_BIT = 8
 
 
 def position_targets_limited(model) -> bool:
@@ -439,7 +436,23 @@ def _apply_scene_visuals(root: ET.Element, settings: Mapping[str, object]) -> No
         table.set("material", "leanretarget_table")
 
 
-def _add_table_geometry(worldbody, table_geometry, table_affinity, physical_parameters):
+def _collision_bits(robot_geoms):
+    """The collision bits of the robot, the table and the object.
+
+    A robot asset may use several bits of its own to filter self-collisions. The table and the
+    object take bits that no robot geom uses, so that they collide with all of them. Bits 1 and 2
+    always count as the robot's.
+    """
+    robot = 1 | 2
+    for geom in robot_geoms:
+        robot |= geom.contype
+    free = [1 << bit for bit in range(31) if not robot & 1 << bit]
+    if len(free) < 2:
+        raise ValueError("the robot leaves no collision bits for the table and the object")
+    return robot, free[0], free[1]
+
+
+def _add_table_geometry(worldbody, table_geometry, table_mask, physical_parameters):
     """Author the same finite box used by kinematic retargeting."""
     import numpy as np
 
@@ -460,8 +473,7 @@ def _add_table_geometry(worldbody, table_geometry, table_affinity, physical_para
             "type": "box",
             "size": _format_values(np.asarray(table_geometry.size_m) / 2),
             "rgba": "0.72 0.68 0.58 1",
-            "contype": str(TABLE_COLLISION_BIT),
-            "conaffinity": str(table_affinity),
+            **{name: str(value) for name, value in table_mask.items()},
             "friction": _format_values(physical_parameters["friction"]),
             **({"condim": str(physical_parameters["condim"])}
                if "condim" in physical_parameters else {}),
@@ -473,7 +485,7 @@ def _add_table_geometry(worldbody, table_geometry, table_affinity, physical_para
     )
 
 
-def _add_environment_geometry(root, scene_xml, physical_parameters, affinity):
+def _add_environment_geometry(root, scene_xml, physical_parameters, mask):
     """Materialize independent static entities; mesh supports are not table sensors."""
     import numpy as np
     from scipy.spatial.transform import Rotation
@@ -487,8 +499,7 @@ def _add_environment_geometry(root, scene_xml, physical_parameters, affinity):
         contact = value["contact"]
         attributes = {
             "density": "0",
-            "contype": str(TABLE_COLLISION_BIT),
-            "conaffinity": str(affinity),
+            **{name: str(value) for name, value in mask.items()},
             "condim": str(contact["condim"]),
             "friction": _format_values(contact["friction"]),
             "solref": _format_values(contact["solref"]),
@@ -788,6 +799,11 @@ def write_scene_xml(
     exclusions = []
     object_initial_qpos = []
     object_joint_names = set()
+    robot_bits, table_bit, object_bit = _collision_bits(source_spec.geoms)
+    object_mask = {
+        "contype": object_bit,
+        "conaffinity": robot_bits | (object_bit if len(records) > 1 else 0),
+    }
     for index, (instance_id, asset, collision, pose, q) in enumerate(records):
         key = list(objects)[index] if objects is not None else None
         parameters = physical_parameters
@@ -795,7 +811,7 @@ def write_scene_xml(
             parameters = {**physical_parameters, **physical_parameters["objects"][key]}
         record = _add_scene_object(
             root, asset_node, worldbody, scene_xml, instance_id, asset, collision, pose, q,
-            parameters, object_collisions=len(records) > 1,
+            parameters, object_mask,
         )
         object_inventory[key] = record["bindings"]
         object_collision_geom_names.extend(record["collision_geom_names"])
@@ -818,18 +834,16 @@ def write_scene_xml(
     if table_options.enabled:
         table_affinity = 0
         if table_options.object_collision:
-            table_affinity |= OBJECT_COLLISION_BIT
+            table_affinity |= object_bit
         if table_options.robot_collision:
-            table_affinity |= HAND_COLLISION_BITS
-        _add_table_geometry(worldbody, table_geometry, table_affinity, physical_parameters)
+            table_affinity |= robot_bits
+        table_mask = {"contype": table_bit, "conaffinity": table_affinity}
+        _add_table_geometry(worldbody, table_geometry, table_mask, physical_parameters)
         frame_body_names.append("table")
-        table_mask = {
-            "contype": TABLE_COLLISION_BIT,
-            "conaffinity": table_affinity,
-        }
 
     _add_environment_geometry(
-        root, scene_xml, physical_parameters, OBJECT_COLLISION_BIT | HAND_COLLISION_BITS
+        root, scene_xml, physical_parameters,
+        {"contype": table_bit, "conaffinity": object_bit | robot_bits},
     )
 
     if scene_modifier is not None:
@@ -883,16 +897,11 @@ def write_scene_xml(
         "object_collision_geom_names": object_collision_geom_names,
         "collision": {
             "bits": {
-                "right_or_left_authored_hand": [1, 2],
-                "table": TABLE_COLLISION_BIT,
-                "object": OBJECT_COLLISION_BIT,
+                "robot": robot_bits,
+                "table": table_bit,
+                "object": object_bit,
             },
-            "object": {
-                "contype": OBJECT_COLLISION_BIT,
-                "conaffinity": (
-                    HAND_COLLISION_BITS | (OBJECT_COLLISION_BIT if len(records) > 1 else 0)
-                ),
-            },
+            "object": object_mask,
             "table": table_mask,
             "adjacent_body_exclusions": exclusions,
             "robot_table_enabled": (table_options.enabled and table_options.robot_collision),
@@ -914,7 +923,7 @@ def write_scene_xml(
 
 def _add_scene_object(
     root, asset_node, worldbody, scene_xml, instance_id, object_asset,
-    collision_resource, root_pose, object_q, physical_parameters, *, object_collisions,
+    collision_resource, root_pose, object_q, physical_parameters, mask,
 ):
     """Author one independent root and its local geometry and articulation."""
     import numpy as np
@@ -1043,7 +1052,7 @@ def _add_scene_object(
                 body,
                 part_name=part_name,
                 name_prefix=prefix,
-                object_collisions=object_collisions,
+                mask=mask,
                 visual_mesh_name=visual_mesh_names[part_name],
                 collision_resource=collision_resource,
                 collision_mesh_names=collision_mesh_names,
@@ -1181,7 +1190,7 @@ def _add_object_geometries(
     *,
     part_name: str,
     name_prefix: str = "",
-    object_collisions: bool = False,
+    mask: Mapping[str, int],
     visual_mesh_name: str,
     collision_resource: object,
     collision_mesh_names: Mapping[tuple[str, str], str],
@@ -1224,10 +1233,7 @@ def _add_object_geometries(
                 "name": geom_name,
                 **geometry,
                 "group": "3",
-                "contype": str(OBJECT_COLLISION_BIT),
-                "conaffinity": str(
-                    HAND_COLLISION_BITS | (OBJECT_COLLISION_BIT if object_collisions else 0)
-                ),
+                **{name: str(value) for name, value in mask.items()},
                 "density": "0",
                 "rgba": "0.95 0.55 0.1 0.14",
                 "friction": _format_values(physical_parameters["friction"]),

@@ -25,6 +25,8 @@ from leanretarget.scene.mujoco_scene import (
     nominal_scene_parameters,
 )
 
+OBJECT_MASK = {"contype": 8, "conaffinity": 3}
+
 
 def _view(demo, assets):
     return SimpleNamespace(
@@ -141,7 +143,7 @@ def test_fixed_root_is_held_in_the_method_scene(tmp_path):
     record = _add_scene_object(
         root, ET.SubElement(root, "asset"), ET.SubElement(root, "worldbody"), scene_xml, "box",
         assets["box"], resources["box"].resource, track.root_pose[0], track.q[0], params,
-        object_collisions=False,
+        OBJECT_MASK,
     )
     ET.ElementTree(root).write(scene_xml)
     model = mujoco.MjModel.from_xml_path(str(scene_xml))
@@ -182,7 +184,7 @@ def test_coupled_object_joints_turn_together(h2r_task, tmp_path):
     record = _add_scene_object(
         root, ET.SubElement(root, "asset"), ET.SubElement(root, "worldbody"), scene_xml, "box",
         box, resource, demo.objects["box"].root_pose[0], [0.5, 0.5],
-        parameters({"lid_hinge": "top_hinge"}), object_collisions=False,
+        parameters({"lid_hinge": "top_hinge"}), OBJECT_MASK,
     )
     ET.ElementTree(root).write(scene_xml)
     model = mujoco.MjModel.from_xml_path(str(scene_xml))
@@ -249,9 +251,9 @@ def test_environment_mesh_and_offset_hinge_round_trip(h2r_task, tmp_path, spring
     record = _add_scene_object(
         root, asset_node, world, scene_xml, "box", asset, resources["box"].resource,
         demo.objects["box"].root_pose[0], demo.objects["box"].q[0], params,
-        object_collisions=False,
+        OBJECT_MASK,
     )
-    _add_environment_geometry(root, scene_xml, params, 11)
+    _add_environment_geometry(root, scene_xml, params, {"contype": 4, "conaffinity": 11})
     ET.ElementTree(root).write(scene_xml)
     model = mujoco.MjModel.from_xml_path(str(scene_xml))
     data = mujoco.MjData(model)
@@ -284,7 +286,7 @@ def test_environment_mesh_and_offset_hinge_round_trip(h2r_task, tmp_path, spring
     extra_root = ET.Element("mujoco")
     ET.SubElement(extra_root, "asset")
     ET.SubElement(extra_root, "worldbody")
-    _add_environment_geometry(extra_root, scene_xml, params, 11)
+    _add_environment_geometry(extra_root, scene_xml, params, {"contype": 4, "conaffinity": 11})
     assert not extra_root.findall(".//joint") and not extra_root.findall(".//freejoint")
     assert len(demo.objects) == 1 and demo.objects["box"].q.shape == (3, 1)
 
