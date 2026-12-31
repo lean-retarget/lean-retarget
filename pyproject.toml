@@ -7,8 +7,8 @@ license = "LicenseRef-MITNC-1.0"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "scipy>=1.15,<2",
-    "unilab[mujoco,mjwarp,unirl]==1.7.3; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "torch==2.9.0+cu128; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "unilab[mujoco,mjwarp,unirl]==1.7.3; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+    "torch==2.9.0+cu128; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "h2r-io",
 ]
 
@@ -41,9 +41,13 @@ h2r-io = { git = "https://github.com/DexRetargetBench/h2r-bench.git", subdirecto
 
 [tool.uv]
 exclude-dependencies = ["torchvision"]
-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
 required-environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
 ]
 
 [tool.pytest.ini_options]

@@ -155,42 +155,63 @@ def checked(code, operation):
 
 
 def compile_cubin(nv, source, name):
-    """CUBIN of a CUDA source for the current device.
+    """CUBIN (or PTX on older NVRTC) of a CUDA source for the current device.
 
     Compiling takes about 0.2 s per kernel; the result is kept in the temporary directory under
-    a hash of the source, the compile flags and the NVRTC version.
+    a hash of the source, the compile flags and the NVRTC version. When the NVRTC shipped with
+    torch predates the GPU's SASS architecture (for example CUDA 12.8 NVRTC on sm_121), fall back
+    to compute-capability PTX that the CUDA driver JIT-compiles at cuModuleLoadData time.
     """
     major, minor = torch.cuda.get_device_capability()
-    flags = [f"--gpu-architecture=sm_{major}{minor}".encode(), b"--std=c++14", b"--fmad=true"]
+    arch = f"{major}{minor}"
+    base_flags = [b"--std=c++14", b"--fmad=true"]
+    candidates = [[f"--gpu-architecture=sm_{arch}".encode(), *base_flags]]
+    for ptx_arch in (arch, "120"):
+        candidate = [f"--gpu-architecture=compute_{ptx_arch}".encode(), *base_flags]
+        if candidate not in candidates:
+            candidates.append(candidate)
     version = ct.c_int(), ct.c_int()
     nv.nvrtcVersion.argtypes = [ct.POINTER(ct.c_int), ct.POINTER(ct.c_int)]
     checked(nv.nvrtcVersion(ct.byref(version[0]), ct.byref(version[1])), "NVRTC version")
     toolchain = f"nvrtc-{version[0].value}.{version[1].value}".encode()
-    digest = hashlib.sha256(b"\0".join([source, *flags, toolchain])).hexdigest()[:24]
-    path = Path(tempfile.gettempdir()) / f"leanretarget_nvrtc_{digest}.cubin"
-    if path.exists():
-        return path.read_bytes()
-    program = ct.c_void_p()
-    checked(nv.nvrtcCreateProgram(ct.byref(program), source, name, 0, None, None), "create program")
-    options = (ct.c_char_p * len(flags))(*flags)
-    status = nv.nvrtcCompileProgram(program, len(options), options)
-    if status:
-        size = ct.c_size_t()
-        nv.nvrtcGetProgramLogSize(program, ct.byref(size))
-        log = ct.create_string_buffer(size.value)
-        nv.nvrtcGetProgramLog(program, log)
+    first_error = None
+    for flags in candidates:
+        is_cubin = flags[0].startswith(b"--gpu-architecture=sm_")
+        digest = hashlib.sha256(b"\0".join([source, *flags, toolchain])).hexdigest()[:24]
+        suffix = "cubin" if is_cubin else "ptx"
+        path = Path(tempfile.gettempdir()) / f"leanretarget_nvrtc_{digest}.{suffix}"
+        if path.exists():
+            return path.read_bytes()
+        program = ct.c_void_p()
+        checked(nv.nvrtcCreateProgram(ct.byref(program), source, name, 0, None, None), "create program")
+        options = (ct.c_char_p * len(flags))(*flags)
+        status = nv.nvrtcCompileProgram(program, len(options), options)
+        if status:
+            size = ct.c_size_t()
+            nv.nvrtcGetProgramLogSize(program, ct.byref(size))
+            log = ct.create_string_buffer(size.value)
+            nv.nvrtcGetProgramLog(program, log)
+            nv.nvrtcDestroyProgram(ct.byref(program))
+            if first_error is None:
+                first_error = log.value.decode()
+            continue
+        if is_cubin:
+            size = ct.c_size_t()
+            checked(nv.nvrtcGetCUBINSize(program, ct.byref(size)), "cubin size")
+            blob = ct.create_string_buffer(size.value)
+            checked(nv.nvrtcGetCUBIN(program, blob), "get cubin")
+        else:
+            size = ct.c_size_t()
+            checked(nv.nvrtcGetPTXSize(program, ct.byref(size)), "ptx size")
+            blob = ct.create_string_buffer(size.value)
+            checked(nv.nvrtcGetPTX(program, blob), "get ptx")
         nv.nvrtcDestroyProgram(ct.byref(program))
-        raise RuntimeError(log.value.decode())
-    size = ct.c_size_t()
-    checked(nv.nvrtcGetCUBINSize(program, ct.byref(size)), "cubin size")
-    cubin = ct.create_string_buffer(size.value)
-    checked(nv.nvrtcGetCUBIN(program, cubin), "get cubin")
-    nv.nvrtcDestroyProgram(ct.byref(program))
-    # Solves on several GPUs start together: publish the file atomically.
-    partial = path.with_name(f"{path.name}.{os.getpid()}")
-    partial.write_bytes(cubin.raw)
-    os.replace(partial, path)
-    return cubin.raw
+        # Solves on several GPUs start together: publish the file atomically.
+        partial = path.with_name(f"{path.name}.{os.getpid()}")
+        partial.write_bytes(blob.raw)
+        os.replace(partial, path)
+        return blob.raw
+    raise RuntimeError(first_error or "NVRTC compilation failed")
 
 
 class CudaActiveQp:
@@ -223,9 +244,9 @@ class CudaActiveQp:
             ct.c_void_p,
         ]
         nv.nvrtcCompileProgram.argtypes = [ct.c_void_p, ct.c_int, ct.POINTER(ct.c_char_p)]
-        for name in ["nvrtcGetProgramLogSize", "nvrtcGetCUBINSize"]:
+        for name in ["nvrtcGetProgramLogSize", "nvrtcGetCUBINSize", "nvrtcGetPTXSize"]:
             getattr(nv, name).argtypes = [ct.c_void_p, ct.POINTER(ct.c_size_t)]
-        for name in ["nvrtcGetProgramLog", "nvrtcGetCUBIN"]:
+        for name in ["nvrtcGetProgramLog", "nvrtcGetCUBIN", "nvrtcGetPTX"]:
             getattr(nv, name).argtypes = [ct.c_void_p, ct.c_void_p]
         nv.nvrtcDestroyProgram.argtypes = [ct.POINTER(ct.c_void_p)]
         cu.cuModuleLoadData.argtypes = [ct.POINTER(ct.c_void_p), ct.c_void_p]
